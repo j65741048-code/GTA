@@ -1,1 +1,69 @@
+# Put this file at  .github/workflows/build.yml  and build.gradle in the top folder.
+# Every push builds the APK. Get it from the Releases page or from the finished run.
+name: Build APK
 
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the game file is here
+        run: |
+          if [ ! -f build.gradle ] && [ -f gradle.build ]; then mv gradle.build build.gradle; fi
+          if [ ! -f build.gradle ]; then
+            echo "::error::build.gradle must be in the top folder of the repo"
+            exit 1
+          fi
+          [ -f settings.gradle ] || echo "rootProject.name = 'BitumenAndBallast'" > settings.gradle
+
+      - name: Get Gradle
+        run: |
+          curl -fsSL --retry 5 -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          unzip -q /tmp/gradle.zip -d "$HOME"
+          echo "$HOME/gradle-8.14.3/bin" >> "$GITHUB_PATH"
+
+      # Keeping the same key lets a new APK install over the old one.
+      - name: Remember the signing key
+        uses: actions/cache@v6
+        with:
+          path: game.keystore
+          key: game-signing-key-v1
+
+      - name: Make a signing key the first time
+        run: |
+          [ -f game.keystore ] || "${JAVA_HOME_17_X64:-$JAVA_HOME}/bin/keytool" -genkeypair -keystore game.keystore -storetype PKCS12 \
+            -storepass bitumen -keypass bitumen -alias game -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Bitumen and Ballast"
+
+      - name: Build the APK
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          (yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0") > /dev/null 2>&1 || true
+          gradle assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs=-Xmx3g
+          cp build/outputs/apk/release/*.apk BitumenAndBallast.apk
+          ls -lh BitumenAndBallast.apk
+
+      - name: Attach the APK to this run
+        uses: actions/upload-artifact@v7
+        with:
+          path: BitumenAndBallast.apk
+          archive: false
+          if-no-files-found: error
+
+      - name: Put the APK on the Releases page
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view apk > /dev/null 2>&1 || gh release create apk --title "Bitumen & Ballast" --notes "Open this page on your phone and tap BitumenAndBallast.apk to install."
+          gh release upload apk BitumenAndBallast.apk --clobber
